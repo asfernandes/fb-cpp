@@ -130,7 +130,8 @@ namespace fbcpp
 
 		///
 		/// @brief Returns the distance (in bytes) between the starts of consecutive rows in the buffer.
-		/// It is the message length rounded up to MESSAGE_BUFFER_ALIGNMENT, so every row starts aligned.
+		/// It is the message length plus the padding necessary for every row to start aligned. With Firebird 4+ clients
+		/// it is `IMessageMetadata::getAlignedLength()`, the same distance Batch::add() expects between messages.
 		///
 		unsigned getRowStride() const noexcept
 		{

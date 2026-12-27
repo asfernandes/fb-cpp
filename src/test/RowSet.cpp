@@ -23,6 +23,7 @@
  */
 
 #include "TestUtil.h"
+#include "fb-cpp/Batch.h"
 #include "fb-cpp/RowSet.h"
 #include "fb-cpp/Statement.h"
 #include "fb-cpp/Transaction.h"
@@ -135,6 +136,9 @@ BOOST_AUTO_TEST_CASE(rowsAreAligned)
 	BOOST_CHECK_EQUAL(rowSet.getRowStride() % MESSAGE_BUFFER_ALIGNMENT, 0u);
 	BOOST_CHECK_GE(rowSet.getRowStride(), rowSet.getMessageLength());
 
+	impl::StatusWrapper statusWrapper{getClient()};
+	BOOST_CHECK_EQUAL(rowSet.getRowStride(), select.getOutputMetadata()->getAlignedLength(&statusWrapper));
+
 	for (unsigned i = 0; i < rowSet.getCount(); ++i)
 	{
 		const auto rawRow = rowSet.getRawRow(i);
@@ -146,6 +150,49 @@ BOOST_AUTO_TEST_CASE(rowsAreAligned)
 		BOOST_CHECK_EQUAL(row.getInt64(1).value(), static_cast<std::int64_t>(i + 1) * 1000000000000);
 		BOOST_CHECK_EQUAL(row.getDouble(2).value(), (i + 1) / 4.0);
 	}
+}
+
+BOOST_AUTO_TEST_CASE(rawBufferCanBeAddedToBatch)
+{
+	const auto database = getTempFile("RowSet-rawBufferCanBeAddedToBatch.fdb");
+
+	Attachment attachment{getClient(), database, AttachmentOptions().setCreateDatabase(true)};
+	FbDropDatabase attachmentDrop{attachment};
+
+	Transaction transaction{attachment};
+
+	Statement ddl{attachment, transaction, "create table t (col integer)"};
+	ddl.execute(transaction);
+	transaction.commitRetaining();
+
+	Statement select{attachment, transaction,
+		"select cast(n as integer) from (select 11 n from rdb$database union all select 22 from rdb$database union all "
+		"select 33 from rdb$database)"};
+	BOOST_REQUIRE(select.execute(transaction));
+
+	RowSet rowSet{select, 10};
+	BOOST_REQUIRE_EQUAL(rowSet.getCount(), 3u);
+
+	// The engine expects 8 bytes between these 6-byte messages, so neither packed nor 16-byte strides would work.
+	Statement insert{attachment, transaction, "insert into t (col) values (?)"};
+	impl::StatusWrapper statusWrapper{getClient()};
+	auto insertMetadata = insert.getInputMetadata();
+	BOOST_REQUIRE_EQUAL(rowSet.getMessageLength(), insertMetadata->getMessageLength(&statusWrapper));
+	BOOST_REQUIRE_EQUAL(rowSet.getRowStride(), insertMetadata->getAlignedLength(&statusWrapper));
+	BOOST_REQUIRE_NE(rowSet.getRowStride(), rowSet.getMessageLength());
+
+	Batch batch{insert, transaction, BatchOptions().setRecordCounts(true)};
+	batch.add(rowSet.getCount(), rowSet.getRawBuffer().data());
+	BOOST_CHECK_EQUAL(batch.execute().getSize(), 3u);
+
+	Statement verify{attachment, transaction, "select col from t order by col"};
+	BOOST_REQUIRE(verify.execute(transaction));
+
+	RowSet inserted{verify, 10};
+	BOOST_REQUIRE_EQUAL(inserted.getCount(), 3u);
+
+	for (unsigned i = 0; i < inserted.getCount(); ++i)
+		BOOST_CHECK_EQUAL(inserted.getRow(i).getInt32(0).value(), static_cast<std::int32_t>((i + 1) * 11));
 }
 
 BOOST_AUTO_TEST_CASE(rowSetIsDisconnectedFromStatement)

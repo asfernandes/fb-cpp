@@ -36,10 +36,10 @@
 namespace fbcpp
 {
 	///
-	/// Alignment, in bytes, of the start of every message buffer and of every row inside
-	/// a RowSet buffer. It is enough for any field of a Firebird message.
+	/// Alignment, in bytes, of the start of every message buffer. It is the largest alignment Firebird
+	/// uses for a message field, including the 16-byte types (INT128 and DECFLOAT(34)).
 	///
-	inline constexpr std::size_t MESSAGE_BUFFER_ALIGNMENT = 16u;
+	inline constexpr std::size_t MESSAGE_BUFFER_ALIGNMENT = 8u;
 
 	namespace impl
 	{
