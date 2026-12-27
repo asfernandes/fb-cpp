@@ -344,7 +344,8 @@ namespace fbcpp
 		///
 		/// `inBuffer` must contain `count` messages matching the input metadata. The buffer start must be aligned to
 		/// `IMessageMetadata::getAlignment()` and consecutive messages must start
-		/// `IMessageMetadata::getAlignedLength()` (not `getMessageLength()`) bytes apart.
+		/// `IMessageMetadata::getAlignedLength()` (not `getMessageLength()`) bytes apart. The buffer must also include
+		/// the padding of the last message, as the client may read `count * getAlignedLength()` bytes.
 		///
 		/// The buffer of a RowSet has this layout, so `batch.add(rowSet.getCount(), rowSet.getRawBuffer().data())` is
 		/// valid when the output metadata of the fetched statement has the same layout as the batch input metadata.

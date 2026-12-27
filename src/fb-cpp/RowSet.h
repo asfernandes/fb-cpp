@@ -121,7 +121,8 @@ namespace fbcpp
 		}
 
 		///
-		/// @brief Returns the message length (in bytes) of each row.
+		/// @brief Returns the message length (in bytes) of each row, without padding.
+		/// This is not the distance between consecutive rows in the raw buffer. Use getRowStride() for that.
 		///
 		unsigned getMessageLength() const noexcept
 		{

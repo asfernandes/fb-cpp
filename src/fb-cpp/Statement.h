@@ -255,6 +255,8 @@ namespace fbcpp
 
 		///
 		/// @brief Provides direct access to the raw input message buffer.
+		/// Its size is the message length rounded up to MESSAGE_BUFFER_ALIGNMENT, so it may be larger than
+		/// `IMessageMetadata::getMessageLength()`.
 		///
 		MessageBuffer& getInputMessage() noexcept
 		{

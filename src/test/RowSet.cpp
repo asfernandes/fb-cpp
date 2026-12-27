@@ -181,6 +181,9 @@ BOOST_AUTO_TEST_CASE(rawBufferCanBeAddedToBatch)
 	BOOST_REQUIRE_EQUAL(rowSet.getRowStride(), insertMetadata->getAlignedLength(&statusWrapper));
 	BOOST_REQUIRE_NE(rowSet.getRowStride(), rowSet.getMessageLength());
 
+	// Batch::addMessage() passes the input message to the client, which reads the aligned length.
+	BOOST_CHECK_GE(insert.getInputMessage().size(), insertMetadata->getAlignedLength(&statusWrapper));
+
 	Batch batch{insert, transaction, BatchOptions().setRecordCounts(true)};
 	batch.add(rowSet.getCount(), rowSet.getRawBuffer().data());
 	BOOST_CHECK_EQUAL(batch.execute().getSize(), 3u);
