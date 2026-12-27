@@ -46,7 +46,16 @@ RowSet::RowSet(Statement& statement, unsigned maxRows)
 	auto outMetadata = statement.getOutputMetadata();
 	messageLength = outMetadata->getMessageLength(&statusWrapper);
 
-	buffer.resize(static_cast<std::size_t>(maxRows) * messageLength);
+	// Version of the IMessageMetadata interface (not of Firebird) that introduced getAlignment() and
+	// getAlignedLength(). Firebird 3 clients implement version 3, so there the length is rounded up to the largest
+	// alignment a message may need.
+	constexpr unsigned ALIGNED_LENGTH_INTERFACE_VERSION = 4u;
+
+	rowStride = outMetadata->cloopVTable->version >= ALIGNED_LENGTH_INTERFACE_VERSION
+		? outMetadata->getAlignedLength(&statusWrapper)
+		: alignMessageLength(messageLength);
+
+	buffer.resize(static_cast<std::size_t>(maxRows) * rowStride);
 
 	auto resultSet = statement.getResultSetHandle();
 	auto* dest = buffer.data();
@@ -56,7 +65,7 @@ RowSet::RowSet(Statement& statement, unsigned maxRows)
 		auto& currentRow = statement.getOutputMessage();
 		assert(currentRow.size() == messageLength);
 		std::copy(currentRow.begin(), currentRow.end(), dest);
-		dest += messageLength;
+		dest += rowStride;
 		++count;
 		statement.clearCurrentRow();
 	}
@@ -72,7 +81,7 @@ RowSet::RowSet(Statement& statement, unsigned maxRows)
 		if (resultSet->fetchNext(&statusWrapper, dest) != fb::IStatus::RESULT_OK)
 			break;
 
-		dest += messageLength;
+		dest += rowStride;
 		++count;
 	}
 

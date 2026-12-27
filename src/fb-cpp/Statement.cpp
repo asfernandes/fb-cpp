@@ -84,8 +84,8 @@ Statement::Statement(
 			break;
 	}
 
-	const auto processMetadata = [&](FbRef<fb::IMessageMetadata>& metadata, std::vector<Descriptor>& descriptors,
-									 std::vector<std::byte>& message)
+	const auto processMetadata =
+		[&](FbRef<fb::IMessageMetadata>& metadata, std::vector<Descriptor>& descriptors, MessageBuffer& message)
 	{
 		if (!metadata)
 			return;
@@ -174,6 +174,10 @@ Statement::Statement(
 
 	inMetadata.reset(statementHandle->getInputMetadata(&statusWrapper));
 	processMetadata(inMetadata, inDescriptors, inMessage);
+
+	// IBatch::add() may read IMessageMetadata::getAlignedLength() bytes per message, which may be more
+	// than getMessageLength(), so the padding must be part of the buffer.
+	inMessage.resize(alignMessageLength(static_cast<unsigned>(inMessage.size())));
 
 	outMetadata.reset(statementHandle->getOutputMetadata(&statusWrapper));
 	processMetadata(outMetadata, outDescriptors, outMessage);

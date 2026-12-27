@@ -125,7 +125,7 @@ BOOST_AUTO_TEST_CASE(constructorFromAttachmentAndExecute)
 		auto metadata = batch.getInputMetadata();
 
 		impl::StatusWrapper tempWrapper{getClient()};
-		const auto msgLength = metadata->getMessageLength(&tempWrapper);
+		const auto msgLength = metadata->getAlignedLength(&tempWrapper);
 		const auto idOffset = metadata->getOffset(&tempWrapper, 0);
 		const auto idNullOffset = metadata->getNullOffset(&tempWrapper, 0);
 		const auto valOffset = metadata->getOffset(&tempWrapper, 1);
