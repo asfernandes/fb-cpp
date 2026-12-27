@@ -30,6 +30,7 @@
 #include "fb-cpp-export.h"
 #include "SmartPtrs.h"
 #include "fb-api.h"
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -73,6 +74,9 @@ namespace fbcpp
 		using Callback = std::function<void(const std::vector<EventCount>& counts)>;
 
 	private:
+		///
+		/// Reference counted because Firebird may keep using the callback after its registration is canceled.
+		///
 		class FirebirdCallback final : public fb::IEventCallbackImpl<FirebirdCallback, impl::StatusWrapper>
 		{
 		public:
@@ -83,33 +87,67 @@ namespace fbcpp
 
 			void eventCallbackFunction(unsigned length, const std::uint8_t* events) override
 			{
-				if (owner)
-					owner->handleEvent(length, events);
+				EventListener* currentOwner;
+
+				{  // scope
+					std::lock_guard mutexGuard{mutex};
+
+					if (!owner)
+						return;
+
+					currentOwner = owner;
+					++activeCalls;
+				}
+
+				// The mutex can't be held here: Firebird calls this method recursively when a handle is released.
+				currentOwner->handleEvent(length, events);
+
+				{  // scope
+					std::lock_guard mutexGuard{mutex};
+
+					if (--activeCalls == 0)
+						condition.notify_all();
+				}
 			}
 
 			void addRef() override
 			{
-				// The listener owns this callback for its whole lifetime.
+				++refCount;
 			}
 
 			int release() override
 			{
-				// Prevent Firebird from attempting to destroy the stack-allocated callback.
-				return 1;
+				const auto newCount = --refCount;
+
+				if (newCount == 0)
+					delete this;
+
+				return newCount;
 			}
 
-			void detach() noexcept
+			///
+			/// Disconnects the callback from its owner and waits for the calls in progress to finish.
+			///
+			void detach()
 			{
+				std::unique_lock mutexGuard{mutex};
 				owner = nullptr;
+				condition.wait(mutexGuard, [this] { return activeCalls == 0; });
 			}
 
 		private:
+			std::mutex mutex;
+			std::condition_variable condition;
 			EventListener* owner;
+			unsigned activeCalls = 0;
+			std::atomic<int> refCount{1};
 		};
 
 	public:
 		///
 		/// Creates an event listener for the specified attachment and event names using the provided callback.
+		/// Waits for Firebird to report the initial event counts, so events committed after the constructor returns
+		/// are not missed.
 		///
 		explicit EventListener(Attachment& attachment, const std::vector<std::string>& eventNames, Callback callback);
 
@@ -157,7 +195,7 @@ namespace fbcpp
 		std::vector<std::string> eventNames;
 		Callback callback;
 		FbRef<fb::IEvents> eventsHandle;
-		FirebirdCallback firebirdCallback;
+		FbRef<FirebirdCallback> firebirdCallback;
 		std::vector<std::uint8_t> eventBuffer;
 		std::vector<std::uint8_t> resultBuffer;
 		std::vector<std::uint32_t> rawCounts;

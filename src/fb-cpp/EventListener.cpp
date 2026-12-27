@@ -54,7 +54,7 @@ EventListener::EventListener(Attachment& attachment, const std::vector<std::stri
 	  client{attachment.getClient()},
 	  eventNames{eventNames},
 	  callback{callback},
-	  firebirdCallback{*this}
+	  firebirdCallback{new FirebirdCallback{*this}}
 {
 	assert(attachment.isValid());
 
@@ -104,12 +104,31 @@ EventListener::EventListener(Attachment& attachment, const std::vector<std::stri
 	listening = true;
 	running = true;
 
-	StatusWrapper statusWrapper{client};
+	try
+	{
+		StatusWrapper statusWrapper{client};
+		FbRef<fb::IEvents> initialHandle{attachment.getHandle()->queEvents(
+			&statusWrapper, firebirdCallback.get(), static_cast<unsigned>(eventBuffer.size()), eventBuffer.data())};
 
-	eventsHandle.reset(attachment.getHandle()->queEvents(
-		&statusWrapper, &firebirdCallback, static_cast<unsigned>(eventBuffer.size()), eventBuffer.data()));
+		{  // scope
+			std::lock_guard mutexGuard{mutex};
+			eventsHandle = std::move(initialHandle);
+		}
 
-	dispatcher = std::thread{&EventListener::dispatchLoop, this};
+		condition.notify_all();
+
+		dispatcher = std::thread{&EventListener::dispatchLoop, this};
+
+		// Firebird calculates the initial counts when it delivers them, not when they are requested. An event posted
+		// before that would be taken as part of the initial counts and never be reported.
+		std::unique_lock mutexGuard{mutex};
+		condition.wait(mutexGuard, [this] { return first || !listening; });
+	}
+	catch (...)
+	{
+		stop();
+		throw;
+	}
 }
 
 bool EventListener::isListening() noexcept
@@ -128,6 +147,9 @@ void EventListener::stop()
 	listening = false;
 	mutexGuard.unlock();
 
+	// Wakes up the dispatcher and also a Firebird callback waiting for eventsHandle, which detach() waits for.
+	condition.notify_all();
+
 	try
 	{
 		cancelEventsHandle();
@@ -137,9 +159,7 @@ void EventListener::stop()
 		// swallow
 	}
 
-	firebirdCallback.detach();
-
-	condition.notify_all();
+	firebirdCallback->detach();
 
 	if (dispatcher.joinable())
 		dispatcher.join();
@@ -187,7 +207,24 @@ void EventListener::handleEvent(unsigned length, const std::uint8_t* events)
 		bool shouldRequeue = false;
 
 		{  // scope
-			std::lock_guard mutexGuard{mutex};
+			std::unique_lock mutexGuard{mutex};
+
+			if (length == 0)
+			{
+				// Firebird does this when a handle is released or the connection is lost.
+				// No handle is released before the initial counts arrive, so here they never will.
+				if (!first && listening)
+				{
+					listening = false;
+					condition.notify_all();
+				}
+
+				return;
+			}
+
+			// The constructor may not have stored the handle yet. If it was stored after the one requested below, the
+			// active registration would be released, and so canceled.
+			condition.wait(mutexGuard, [this] { return eventsHandle || !listening; });
 
 			if (!listening)
 				return;
@@ -222,13 +259,16 @@ void EventListener::handleEvent(unsigned length, const std::uint8_t* events)
 				}
 			}
 			else
+			{
 				first = true;
+				notify = true;
+			}
 
 			shouldRequeue = listening;
 		}
 
 		if (notify)
-			condition.notify_one();
+			condition.notify_all();
 
 		if (!shouldRequeue)
 			return;
@@ -253,8 +293,8 @@ void EventListener::handleEvent(unsigned length, const std::uint8_t* events)
 
 		try
 		{
-			newHandle.reset(
-				attachmentHandle->queEvents(&statusWrapper, &firebirdCallback, eventBlockLength, eventBuffer.data()));
+			newHandle.reset(attachmentHandle->queEvents(
+				&statusWrapper, firebirdCallback.get(), eventBlockLength, eventBuffer.data()));
 		}
 		catch (...)
 		{

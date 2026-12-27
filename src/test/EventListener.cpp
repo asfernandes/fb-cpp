@@ -202,4 +202,40 @@ BOOST_AUTO_TEST_CASE(stopsReceivingEventsAfterStop)
 	}
 }
 
+BOOST_AUTO_TEST_CASE(receivesEventPostedRightAfterConstruction)
+{
+	const auto database = getTempFile("EventListener-receivesEventPostedRightAfterConstruction.fdb");
+	Attachment attachment{getClient(), database,
+		AttachmentOptions().setCreateDatabase(true).setForcedWrites(false).setConnectionCharSet("UTF8")};
+	FbDropDatabase attachmentDrop{attachment};
+
+	Transaction transaction{attachment};
+	Statement statement{attachment, transaction, "execute block as begin post_event 'EVENT_A'; end"};
+
+	// Each iteration races the event with the listener registration and the listener destruction with the
+	// registration renewal that follows the notification.
+	for (unsigned i = 0u; i < 100u; ++i)
+	{
+		std::mutex mutex;
+		std::condition_variable condition;
+		unsigned count = 0;
+
+		const auto listenerCallback = [&](const std::vector<EventCount>& counts)
+		{
+			std::lock_guard mutexGuard{mutex};
+			count += counts.front().count;
+			condition.notify_all();
+		};
+
+		EventListener listener{attachment, {"EVENT_A"}, listenerCallback};
+
+		BOOST_REQUIRE(statement.execute(transaction));
+		transaction.commitRetaining();
+
+		std::unique_lock mutexGuard{mutex};
+		BOOST_REQUIRE(condition.wait_for(mutexGuard, 5s, [&] { return count != 0u; }));
+		BOOST_CHECK_EQUAL(count, 1u);
+	}
+}
+
 BOOST_AUTO_TEST_SUITE_END()
